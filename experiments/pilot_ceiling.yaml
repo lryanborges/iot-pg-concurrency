@@ -1,0 +1,23 @@
+# Piloto do teto de TPS: mesmo YAML rodado no host (porta publicada) e dentro do Docker
+# (IOTPG_DB_URL). 3 repeticoes por condicao. Nao entra na analise final.
+name: pilot_ceiling
+repetitions: 3
+warmup_s: 3
+duration_s: 15
+seed: 7
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  hot_rows: 100
+  locking: DEFAULT
+  arrival: CONSTANT
+  zipf_theta: 0.0
+  isolation: READ_COMMITTED
+
+factors:
+  clients: [32, 128]
+  write_ratio: [0.1, 0.9]

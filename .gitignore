@@ -1,0 +1,12 @@
+target/
+results/*/
+*.log
+.idea/
+.vscode/
+
+# Claude
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+.claudeignore
+docs/contexto_completo.md

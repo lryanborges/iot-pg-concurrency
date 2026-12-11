@@ -1,0 +1,24 @@
+# Teste rapido do 1c: percorre 8, 32 e 128 clientes nos 3 niveis de isolamento.
+# Serve so para ver se a configuracao roda e se a ordem e embaralhada; nao entra na analise. ~2 min.
+name: smoke_1c
+repetitions: 1
+warmup_s: 2
+duration_s: 6
+seed: 12
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  hot_rows: 10
+  locking: DEFAULT
+  arrival: CONSTANT
+  zipf_theta: 0.0
+  write_ratio: 0.5
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]
+  clients: [8, 32, 128]

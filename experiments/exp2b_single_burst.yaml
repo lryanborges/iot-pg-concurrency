@@ -1,0 +1,29 @@
+# Experimento 2b: rajada unica (drenagem). Cada execucao envia UMA rajada sincronizada
+# (todos os clientes, burst_size ingestoes cada) e mede quanto tempo o banco leva para absorver tudo.
+# Sem acumulo de rajadas, sem aquecimento e sem censura: duration_s e so um limite de seguranca (120 s).
+# burst_p50/p95/max_ms = tempo ate cada cliente terminar; burst_max_ms = drenagem total; effective_tps = commits / drenagem.
+name: exp2b_single_burst
+repetitions: 5
+warmup_s: 0
+duration_s: 120
+seed: 2003
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  hot_rows: 10
+  locking: DEFAULT
+  arrival: SINGLE_BURST
+  tx_mix: INGEST_ONLY
+  zipf_theta: 0.0
+  write_ratio: 1.0
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]
+  devices: [10, 100, 10000]
+  burst_size: [100, 500, 1000]

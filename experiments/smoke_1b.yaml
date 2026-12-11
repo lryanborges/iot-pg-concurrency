@@ -1,0 +1,24 @@
+# Teste rapido do 1b: percorre todos os valores de Zipf (0,1 a 1,3) com 2 niveis de isolamento.
+# Serve so para ver se a configuracao roda; nao entra na analise. ~2 min.
+name: smoke_1b
+repetitions: 1
+warmup_s: 2
+duration_s: 6
+seed: 11
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  hot_rows: 100
+  locking: DEFAULT
+  arrival: CONSTANT
+  write_ratio: 0.5
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, SERIALIZABLE]
+  zipf_theta: [0.1, 0.5, 0.9, 1.1, 1.3]

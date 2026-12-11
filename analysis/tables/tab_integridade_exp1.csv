@@ -1,0 +1,4 @@
+isolation,execucoes,lost_update_pct,write_skew_pct,violacao_mediana_pct_amostras
+READ_COMMITTED,99.0,100.0,100.0,71.296
+REPEATABLE_READ,99.0,0.0,100.0,67.284
+SERIALIZABLE,99.0,0.0,0.0,0.0

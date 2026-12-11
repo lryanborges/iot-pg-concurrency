@@ -1,0 +1,26 @@
+# Diagnostico (nao entra na analise principal): o SER fica lento por causa de locks de predicado
+# promovidos para pagina (max_pred_locks_per_page = 2 por padrao) em tabelas pequenas?
+# Rodar duas vezes, com o parametro no padrao e elevado, e comparar. Mistura completa, 10 hot rows, 50% de escrita.
+name: diag_pred_locks
+repetitions: 3
+warmup_s: 5
+duration_s: 30
+seed: 2004
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  hot_rows: 10
+  locking: DEFAULT
+  arrival: CONSTANT
+  tx_mix: FULL
+  zipf_theta: 0.0
+  write_ratio: 0.5
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]

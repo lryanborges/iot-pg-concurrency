@@ -1,0 +1,42 @@
+# PostgreSQL 15 com versao fixa. Porta 5433 no host para nao colidir com um
+# PostgreSQL local. As credenciais sao apenas de teste, de uso local.
+#
+# Limites de recurso: o container recebe 4 vCPUs e 6 GB para que o gerador de
+# carga (JVM no host) tenha CPU propria. Ao mudar estes valores, registre a
+# mudanca: eles entram no env.json de cada execucao.
+services:
+  postgres:
+    image: postgres:15.8
+    container_name: iotpg-postgres
+    environment:
+      POSTGRES_USER: iot
+      POSTGRES_PASSWORD: iot
+      POSTGRES_DB: iot
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    ports:
+      - "5433:5432"
+    shm_size: 1gb
+    cpus: 4
+    mem_limit: 6g
+    volumes:
+      - ./config/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+      - pgdata:/var/lib/postgresql/data
+
+  # Gerador de carga dentro da rede do Docker. Nao sobe com "docker compose up":
+  # use  docker compose --profile tools run --rm loadgen run experiments/<arquivo>.yaml
+  loadgen:
+    build: .
+    profiles: ["tools"]
+    depends_on:
+      - postgres
+    environment:
+      IOTPG_DB_URL: jdbc:postgresql://postgres:5432/iot
+    cpus: 3
+    mem_limit: 2g
+    volumes:
+      - ./experiments:/app/experiments:ro
+      - ./sql:/app/sql:ro
+      - ./results:/app/results
+
+volumes:
+  pgdata:

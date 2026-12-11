@@ -1,0 +1,26 @@
+# Experimento 3: estrategias de locking x isolamento (carga constante, mistura completa).
+# DEFAULT: ler-modificar-escrever na aplicacao. FOR_UPDATE: SELECT ... FOR UPDATE antes de escrever
+# (contador e ultimo contato do dispositivo). ATOMIC: UPDATE hits = hits + 1 (so afeta o contador).
+# Pergunta principal: o SER chega perto do RR quando o contador usa ATOMIC? (ver anotacoes, item 15)
+name: exp3_locking
+repetitions: 3
+warmup_s: 5
+duration_s: 60
+seed: 3001
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  arrival: CONSTANT
+  zipf_theta: 0.0
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]
+  locking: [DEFAULT, FOR_UPDATE, ATOMIC]
+  hot_rows: [10, 100]
+  write_ratio: [0.5, 0.9]

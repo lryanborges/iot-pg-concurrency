@@ -1,0 +1,31 @@
+# Experimento 2: rajada apos reconexao, so ingestoes (tx_mix INGEST_ONLY).
+# A cada burst_period_ms todos os clientes acordam juntos e enviam burst_size
+# ingestoes o mais rapido possivel (leituras acumuladas offline).
+# A disputa vem de `devices`: poucos dispositivos = muitos clientes na mesma linha de device_state.
+# Carga oferecida: clients x burst_size / periodo (32 x 1000 / 2 s = 16.000 tx/s, perto do teto de ingestao, ~15.000 tx/s).
+name: exp2_burst_ingest
+repetitions: 3
+warmup_s: 5
+duration_s: 60
+seed: 2002
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  hot_rows: 10
+  locking: DEFAULT
+  arrival: BURST
+  tx_mix: INGEST_ONLY
+  zipf_theta: 0.0
+  write_ratio: 1.0
+  burst_period_ms: 2000
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]
+  devices: [10, 100, 10000]
+  burst_size: [100, 500, 1000]

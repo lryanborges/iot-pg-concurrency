@@ -1,0 +1,23 @@
+# Teste rapido da rajada unica; nao entra na analise.
+name: smoke_exp2b
+repetitions: 1
+warmup_s: 0
+duration_s: 60
+seed: 22
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+fixed:
+  clients: 32
+  hot_rows: 10
+  locking: DEFAULT
+  arrival: SINGLE_BURST
+  tx_mix: INGEST_ONLY
+  zipf_theta: 0.0
+  write_ratio: 1.0
+  max_tries: 10
+factors:
+  isolation: [READ_COMMITTED, SERIALIZABLE]
+  devices: [10, 10000]
+  burst_size: [100, 500]

@@ -1,0 +1,26 @@
+# Diagnostico (nao entra na analise principal): o SER fica lento por causa do SSI
+# ou por causa da transacao de sessao (leitura de grupo inteiro, predicado)?
+# Compara tx_mix FULL x NO_SESSION com 10% de escrita e 10 hot rows, 32 clientes.
+name: diag_ser_sem_sessao
+repetitions: 3
+warmup_s: 5
+duration_s: 30
+seed: 2001
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  hot_rows: 10
+  locking: DEFAULT
+  arrival: CONSTANT
+  zipf_theta: 0.0
+  write_ratio: 0.1
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]
+  tx_mix: [FULL, NO_SESSION]

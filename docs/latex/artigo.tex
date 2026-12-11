@@ -1,0 +1,365 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[brazil]{babel}
+\usepackage{mathptmx}
+\usepackage{url}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage[top=3cm,bottom=2.5cm,left=3cm,right=3cm]{geometry}
+\usepackage{titlesec}
+\usepackage{enumitem}
+
+\graphicspath{{./}{figures/}}
+
+\sloppy
+\pagestyle{empty}
+
+\titleformat{\section}{\normalfont\large\bfseries}{\thesection.}{0.5em}{}
+\titleformat{\subsection}{\normalfont\normalsize\bfseries}{\thesubsection.}{0.5em}{}
+\setlist{itemsep=0.2em,topsep=0.4em}
+
+\newenvironment{resumo}{\par\noindent\textbf{Resumo.}\ \itshape}{\par\medskip}
+
+\begin{document}
+
+\begin{center}
+  {\Large\bfseries Controle de Concorrência no PostgreSQL Sob Padrões de Carga de Dispositivos IoT com Conectividade Intermitente: um Estudo Experimental\par}
+  \vspace{1.2em}
+  {\large Luiz Ryan Borges da Costa e Lucas Denner Soares da Rocha\par}
+  \vspace{0.5em}
+  {\small Programa de Pós-Graduação em Ciência da Computação (PPgCC)\\
+  luiz.costa28062@alunos.ufersa.edu.br, lucas.rocha06358@alunos.ufersa.edu.br\par}
+\end{center}
+\vspace{1em}
+
+\begin{resumo}
+Dispositivos IoT com conectividade intermitente, como os vestíveis, geram escrita concorrente em rajadas após períodos sem rede e disputa por poucos registros. A literatura sobre níveis de isolamento do PostgreSQL não avalia esse padrão. Este trabalho apresenta um experimento controlado e reprodutível, com gerador de carga em Java sobre PostgreSQL 15.8, que compara Read Committed, Repeatable Read e Serializable, três estratégias de locking e duas políticas de repetição de transações, sob carga constante e sob rajada. Foram medidos vazão efetiva, latência, falhas e integridade. O Read Committed teve a maior vazão na maioria dos regimes, mas, com o locking padrão, perdeu atualizações e permitiu write skew; o \texttt{SELECT FOR UPDATE} corrigiu as duas anomalias a um custo dentro do ruído. O Serializable preservou a integridade sem locking explícito, mas ficou de 1,6 a 9,2 vezes abaixo do Repeatable Read em regimes de disputa e levou de 4 a 16 vezes mais tempo que o Read Committed para absorver uma rajada com poucos dispositivos. A causa da lentidão do Serializable não foi identificada, e cinco explicações foram testadas e descartadas.
+\end{resumo}
+
+\section{Introdução}
+
+Dispositivos IoT com conectividade intermitente trabalham em rajadas: guardam as leituras enquanto estão sem rede e enviam tudo de uma vez quando reconectam \cite{tsai2022,alqerem2025}. Os vestíveis, como monitores de saúde e pulseiras de atividade, são o exemplo que motiva este trabalho, mas o padrão vale para sensores de campo, medidores e outros dispositivos com o mesmo comportamento. Quando muitos deles sincronizam ao mesmo tempo, o banco de dados recebe uma grande quantidade de transações curtas disputando poucos registros importantes, como contadores de controle de taxa, estado de sessão e dados de autenticação.
+
+Nesse cenário, o controle de concorrência do banco define tanto o desempenho quanto a correção dos dados. O MVCC (\emph{Multiversion Concurrency Control}) é amplamente adotado nos sistemas gerenciadores de bancos de dados (SGBDs) relacionais modernos, e o PostgreSQL oferece diferentes níveis de isolamento (Read Committed, Repeatable Read e Serializable) e locks explícitos, cada um com garantias e custos distintos \cite{pgdocs}. No Repeatable Read e no Serializable, transações em conflito podem ser abortadas com erro de serialização ou deadlock, e a documentação do PostgreSQL manda a aplicação repeti-las \cite{pgdocs}, o que afeta o desempenho sob alta disputa.
+
+Estudos anteriores comparam esses níveis em cargas de benchmark \cite{ports2012,zendaoui2015,kalay2025,zhuang2025}, mas, pelo que a revisão bibliográfica prévia encontrou, nenhum avalia o PostgreSQL sob dois padrões típicos de IoT com conectividade intermitente: rajadas após reconexão e disputa concentrada em poucas linhas. O tema também interessa a sistemas de segurança distribuídos, como firewalls para redes IoT, que mantêm tabelas de sessão e contadores sob condições parecidas, e se relaciona com a pesquisa de mestrado do primeiro autor.
+
+\section{Objetivos e Questões de Pesquisa}
+
+O objetivo geral é medir, em experimento controlado, o desempenho, a escalabilidade e a integridade dos dados nas estratégias de controle de concorrência do PostgreSQL sob cargas inspiradas em dispositivos IoT com conectividade intermitente, e comparar o formato dos resultados com o que a literatura reporta. As questões de pesquisa são:
+
+\begin{description}[leftmargin=2.2em,style=sameline]
+  \item[Q1.] Como a vazão efetiva e a latência variam entre Read Committed (RC), Repeatable Read (RR) e Serializable (SER) quando crescem a disputa por registros e a proporção de escrita?
+  \item[Q2.] Que anomalias de integridade ocorrem em cada nível, e o locking explícito as evita?
+  \item[Q3.] Como uma rajada após reconexão afeta o tempo para absorver os dados e as falhas em cada nível, conforme o número de dispositivos que disputam as mesmas linhas?
+  \item[Q4.] A política de repetição de transações abortadas explica as diferenças entre os níveis?
+  \item[Q5.] Os resultados confirmam ou contrariam o que a literatura reporta?
+\end{description}
+
+\section{Trabalhos Relacionados}
+
+Os estudos abaixo são a base deste trabalho: de cada um saíram uma questão de pesquisa, uma hipótese a ser confrontada com os dados e uma decisão de projeto do experimento. Esse confronto está na Tabela~\ref{tab:hipoteses}, na Seção~\ref{sec:discussao}.
+
+\textbf{Custo do SSI no PostgreSQL.} Ports e Grittner \cite{ports2012} introduzem o Serializable Snapshot Isolation (SSI) no PostgreSQL 9.1 e reportam custo abaixo de 7\% frente ao Snapshot Isolation (SI) em seus \emph{benchmarks}, com falhas de serialização raras (0,004\% a 0,76\% das transações, conforme a técnica). Esse resultado é a hipótese de partida da Q1: se o custo é tão baixo, o SER deveria ficar perto do RR também sob disputa concentrada. Zendaoui e Hidouci \cite{zendaoui2015} questionam esse custo ao observar, com 50\% e 75\% de escrita, que o SSI fica bem abaixo do SI, e ao usar até 20 linhas disputadas. Dessas observações vêm a escolha de variar a proporção de escrita em três valores (10\%, 50\% e 90\%) e o número de linhas disputadas em 1, 10 e 100.
+
+\textbf{Anomalias e repetição de transações.} Kalay \cite{kalay2025} mostra que, sob muita atualização, o RC supera SI e SSI porque as transações abortadas são repetidas, e que RC e SI deixam o saldo de contas negativo na carga de escrita enviesada, enquanto o SSI não. Isso motivou a Q2, porque a verificação de integridade (atualização perdida e write skew) passou a ser parte de cada execução, e a Q4, porque o número de repetições entra como fator do experimento 4. Como o estudo é uma revisão de autoria única e usou 8 clientes, tratamos seus números como indício, e não como referência.
+
+\textbf{Escolha adaptativa do nível de isolamento.} Zhuang et al. \cite{zhuang2025} propõem o TxnSails, que escolhe o nível de isolamento de forma adaptativa e foi avaliado no PostgreSQL 15.2 com o BenchBase, com 128 terminais e distribuição Zipf de 0,1 a 1,3: o SI vence com disputa baixa, o SER com disputa alta e pouca escrita, e o RC com muita escrita. É a principal âncora de credibilidade do trabalho: reproduzimos a faixa do parâmetro Zipf e comparamos o formato das curvas e qual nível vence em cada regime (experimento 1b), e não os valores absolutos, porque os servidores são diferentes.
+
+\textbf{Sincronização intermitente.} Sobre rajadas após períodos sem rede, só encontramos trabalhos sem banco relacional \cite{tsai2022,alqerem2025}. Tsai \cite{tsai2022} trata de concorrência em dispositivos com energia intermitente, e Al-Qerem et al. \cite{alqerem2025} de consistência e desempenho em ambiente de borda e nuvem. Nenhum deles mede o PostgreSQL, e essa ausência é a lacuna que originou a Q3 e os experimentos de rajada (2 e 2b).
+
+Em resumo, a literatura sustenta as questões Q1, Q2 e Q4 e as hipóteses da Q5, mas nenhum estudo cobre a combinação de rajada após reconexão com poucas linhas disputadas, que é a contribuição deste trabalho. A Tabela~\ref{tab:relacionados} resume o que cada estudo avalia e onde está a lacuna.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Estudos relacionados e a lacuna. n/d: não consta na ficha de leitura.}
+\label{tab:relacionados}
+\begin{tabular}{p{2.3cm}p{2.1cm}p{3.3cm}p{1.5cm}p{1.5cm}p{2.6cm}}
+\toprule
+Estudo & SGBD & Carga & Poucas linhas disputadas & Rajada ou sincronização intermitente & Métricas \\
+\midrule
+Ports e Grittner \cite{ports2012} & PostgreSQL 9.1 & DBT-2++, SIBENCH, RUBiS & n/d & não & vazão, CPU, falhas de serialização \\
+Zendaoui e Hidouci \cite{zendaoui2015} & PostgreSQL 9.2.4 & 50\% a 100\% de escrita, até em 20 linhas & sim & não & vazão, abortos \\
+Kalay \cite{kalay2025} & PostgreSQL 15.4 & pgbench, 8 clientes, leitura e escrita enviesadas & n/d & não & vazão, repetições, anomalias \\
+Zhuang et al. \cite{zhuang2025} & PostgreSQL 15.2 & BenchBase, 128 terminais, Zipf de 0,1 a 1,3 & sim (Zipf) & não & vazão, nível escolhido \\
+Tsai \cite{tsai2022}; Al-Qerem et al. \cite{alqerem2025} & sem banco relacional & sincronização intermitente & n/d & sim & n/d \\
+\textbf{Este trabalho} & PostgreSQL 15.8 & carga IoT sintética, Zipf, rajada & sim & sim & vazão efetiva, latência, falhas, integridade, drenagem \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Procedimentos Metodológicos}
+
+\subsection{Caracterização da pesquisa}
+
+A pesquisa é \textbf{quantitativa} e \textbf{experimental}: manipulam-se fatores controlados (nível de isolamento, estratégia de locking, número de linhas disputadas, número de clientes, proporção de escrita, distribuição de acesso, padrão de chegada e política de repetição) e medem-se variáveis de resposta numéricas. Trata-se de um \textbf{experimento fatorial em ambiente simulado}, com repetições, executado sobre um sistema real (PostgreSQL) e uma carga sintética. A análise é descritiva e comparativa, complementada por uma triangulação com a literatura. O trabalho não usa abordagem qualitativa.
+
+\subsection{Ambiente e carga de trabalho}
+
+O banco é o PostgreSQL 15.8, em contêiner Docker limitado a 4 CPUs e 6 GB, com configuração documentada no repositório. O gerador de carga foi escrito em Java 21 com JDBC puro, sem \emph{framework}, para controlar explicitamente o isolamento e a repetição de transações, e roda na mesma rede do Docker, porque em um piloto, com o gerador no host e o banco pela porta publicada, a vazão ficou presa entre 4.000 e 7.500 transações por segundo sem saturar a CPU, contra cerca de 26.000 dentro do Docker. O hardware é um notebook com Intel Core i5-11300H e 24 GB de RAM, com Windows 11 e Docker sobre WSL2.
+
+A carga é inspirada no estado compartilhado de um firewall IoT: as tabelas \texttt{device\_state}, \texttt{rate\_counter} (linhas disputadas), \texttt{session} (limite entre linhas, que expõe write skew) e \texttt{readings} (só inserção). Há cinco tipos de transação curta: ingestão (insere leitura e atualiza o último contato), contador de taxa (lê e incrementa), sessão (adquire ou libera um espaço, com limite por grupo) e duas leituras. O conteúdo das leituras usa faixas de variação de dados climáticos. A escolha da linha disputada segue distribuição Zipf, com amostrador próprio que cobre qualquer parâmetro. O parâmetro varia de 0,1 a 1,3, a mesma faixa de Zhuang et al. \cite{zhuang2025}, para comparar o formato das curvas, e o número de linhas disputadas (1, 10 e 100) fica próximo das 20 linhas de Zendaoui e Hidouci \cite{zendaoui2015}. Ao contrário de Ports e Grittner \cite{ports2012}, que usaram DBT-2++, SIBENCH e RUBiS, a carga aqui é o estado de um firewall IoT, com poucas linhas disputadas e rajada após reconexão. O padrão de chegada é de laço fechado (cada cliente envia assim que termina) ou de rajada sincronizada.
+
+\subsection{Experimentos, métricas e protocolo}
+
+Foram executados oito experimentos: 1a, 1b e 1c (isolamento contra linhas disputadas, Zipf de 0,1 a 1,3 e clientes de 8 a 128, em carga constante), 2 e 2b (rajada após reconexão, só de ingestões, contínua e única, com 10, 100 e 10.000 dispositivos), 3 (locking padrão, \texttt{SELECT FOR UPDATE} e \texttt{UPDATE ... SET hits = hits + 1}), 4 (política de repetição) e 5 (leituras como \texttt{READ ONLY}), mais dois diagnósticos sobre a lentidão do SER. Cada ponto roda com 5 s de aquecimento e 60 s de medição (a rajada única mede o tempo de drenagem), 3 repetições (5 na rajada única), com recriação do esquema, \texttt{VACUUM ANALYZE} e \texttt{CHECKPOINT} entre execuções. A ordem dos pontos é embaralhada dentro de cada repetição e uma execução inicial é descartada por nível, para que a deriva do sistema não se confunda com o efeito do nível.
+
+As métricas são a vazão efetiva (transações confirmadas por segundo), a vazão bruta (inclui tentativas abortadas), a latência (p50, p95 e p99, do início da primeira tentativa até a confirmação), as repetições, as transações que desistiram após o limite de tentativas e o tempo de drenagem da rajada. A integridade é verificada a cada execução: a soma dos contadores contra as confirmações (atualização perdida), as leituras inseridas contra as ingestões e o limite de cada grupo de sessões, auditado a cada 200 ms (write skew). A repetição de transações é própria, em erros 40001 e 40P01, com até 10 tentativas sem espera nos experimentos principais. Como Kalay \cite{kalay2025}, verificamos a integridade além da vazão e repetimos as transações abortadas. A espera exponencial entre tentativas não vem desse estudo: é uma hipótese nossa, testada no experimento 4. Tsai \cite{tsai2022} e Al-Qerem et al. \cite{alqerem2025} apenas motivam o cenário de rajada, e os níveis de isolamento e a regra de repetição seguem a documentação do PostgreSQL \cite{pgdocs}.
+
+\subsection{Técnicas de análise dos dados}
+
+Para cada ponto são calculados média, desvio-padrão, coeficiente de variação e faixa (mínimo e máximo) entre as repetições. A comparação entre níveis usa razões de vazão (por exemplo SER/RR) e qual nível vence em cada regime, e não valores absolutos, porque o hardware e a versão diferem dos estudos da literatura. Como há poucas repetições, só se consideram diferenças grandes em relação à faixa observada. A reprodutibilidade foi verificada repetindo integralmente o experimento 1a. Por fim, uma tabela confronta cada afirmação da literatura com o resultado medido (confirma, confirma em parte, contraria ou não se aplica). O código das análises e das figuras está no repositório.
+
+\subsection{Aspectos éticos e uso de inteligência artificial}
+
+A pesquisa não envolve seres humanos, e os dados são sintéticos, gerados por simulação; não há dados pessoais nem de saúde reais, de modo que não se aplica submissão a comitê de ética. Os experimentos rodam em máquina própria e isolada, sem acessar redes ou serviços de terceiros. Todo o código, as configurações e os dados brutos ficam no repositório, com semente fixa, versão do PostgreSQL e hardware registrados em cada execução, para permitir reprodução e auditoria. Os resultados que contrariam a literatura ou as hipóteses iniciais são relatados, assim como as explicações testadas e descartadas.
+
+Foi usado um assistente de inteligência artificial (Claude, da Anthropic) como apoio à revisão dos artigos da literatura, à elaboração do gerador de carga e dos \emph{scripts} de execução e de análise, à geração das figuras e tabelas e à elaboração de rascunhos do texto, que foram revisados e reescritos pelos autores. As decisões de escopo, o desenho dos experimentos e a interpretação dos resultados foram dos autores, que leram os artigos nas fontes originais, executaram o código, conferiram os números com os dados brutos e respondem pelo conteúdo.
+
+\subsection{Disponibilidade dos artefatos}
+
+O código do gerador de carga, as configurações do PostgreSQL, os arquivos de definição dos experimentos, os dados brutos das 681 execuções medidas dos oito experimentos, os \emph{scripts} de análise e a planilha de resultados ficam no repositório do projeto, com os comandos para reproduzir cada experimento. % TODO: incluir o link do repositorio
+
+\section{Resultados}
+
+Os resultados estão organizados pelas questões de pesquisa. A investigação da lentidão do Serializable tem uma subseção própria (Seção~\ref{sec:causa}), e o confronto com a literatura (Q5) fica na Seção~\ref{sec:discussao}. Todos os valores são médias das repetições, e as faixas indicam o mínimo e o máximo observados. A vazão é dada em transações confirmadas por segundo (tps). Como há poucas repetições, diferenças que caem dentro da faixa das repetições são tratadas como empate.
+
+\subsection{Vazão e latência sob carga constante (Q1)}
+
+Na carga constante, o RC teve a maior vazão na maioria dos regimes, e a vantagem cresce com a proporção de escrita. O SER ficou bem abaixo do RR sempre que havia disputa por 10 ou mais linhas.
+
+No experimento 1a, o RC teve a maior média em 7 dos 9 regimes. Pela regra da faixa das repetições, ele superou o RR com clareza em 4 regimes (uma linha com 10\% de escrita, 10 linhas com 50\% e 90\%, e 100 linhas com 90\%), perdeu em 1 (100 linhas e 10\% de escrita, com 40.024 tps do RR contra 35.628 do RC) e empatou nos outros 4. A razão SER/RR ficou entre 0,13 e 0,62 com 10 e 100 linhas disputadas e chegou a 0,89--0,97 com uma linha, onde o RR também aborta muito. O valor de 0,62 (90\% de escrita, 100 linhas) é o menos confiável do experimento: a vazão do SER nesse ponto teve coeficiente de variação de 69\%, com repetições de 1.433 a 9.875 tps. A Figura~\ref{fig:hotrows} mostra a vazão efetiva por número de linhas disputadas.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{fig1a_isolamento_hotrows.png}
+  \caption{Experimento 1a: vazão efetiva por número de linhas disputadas, com 32 clientes. Barras de erro: mínimo e máximo das 3 repetições.}
+  \label{fig:hotrows}
+\end{figure}
+
+No experimento 1b, com 100 linhas e Zipf de 0,1 a 1,3, o RC ficou de 1,2 a 1,9 vez acima do RR com 50\% e 90\% de escrita, em todos os valores do parâmetro (por exemplo, 18.151 contra 10.791 tps com 90\% de escrita e Zipf de 0,1). Com 10\% de escrita, a razão RC/RR ficou entre 0,97 e 1,16, ou seja, nenhum dos dois venceu de forma clara. Com o aumento do Zipf, a vantagem do RC não segue uma tendência: com 10\% de escrita ela sobe de 0,98 para 1,16, com 50\% fica entre 1,2 e 1,6 e com 90\% oscila entre 1,2 e 1,9. A razão SER/RR sobe com o Zipf com 10\% de escrita (de 0,25 para 0,39) e com 50\% (de 0,14 para 0,30), e oscila de 0,11 a 0,44 com 90\%, com faixas amplas. O SER ficou de 2,3 a 9,2 vezes abaixo do RR em todos os pontos e variou pouco com o Zipf com 10\% de escrita (de 9.548 a 12.283 tps). A Figura~\ref{fig:zipf} mostra as razões em função do parâmetro.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{fig1b_razoes_zipf.png}
+  \caption{Experimento 1b: razões RC/RR e SER/RR em função do parâmetro Zipf, por proporção de escrita (100 linhas, 32 clientes). Barras de erro: mínimo e máximo das 3 repetições.}
+  \label{fig:zipf}
+\end{figure}
+
+No experimento 1c, a vazão de RC e RR sobe de 8 para 32 clientes na maioria dos regimes (o RR com 50\% de escrita fica estável) e cai com 128, o que sugere saturação das 4 CPUs. O SER varia pouco com 50\% de escrita (de 2.549 a 3.316 tps), mas com 10\% cai de 14.349 para 9.881 tps e com 90\% sobe de 1.506 para 2.579 tps.
+
+A latência acompanha a vazão. A Tabela~\ref{tab:latencia} mostra os percentis no regime de 10 linhas e 50\% de escrita, com 32 clientes. O p99 do SER (69,2 ms) é 7,3 vezes o do RC (9,5 ms), e cada transação confirmada do SER precisou em média de 2,21 tentativas, contra 1,00 do RC. Como a latência é medida do início da primeira tentativa até a confirmação, ela inclui o tempo gasto nas repetições.
+
+\begin{table}[H]
+\centering
+\small
+\caption{Latência e repetições no experimento 1a (10 linhas, 50\% de escrita, 32 clientes).}
+\label{tab:latencia}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrp{2.3cm}p{1.9cm}p{1.9cm}}
+\toprule
+Nível & p50 (ms) & p95 (ms) & p99 (ms) & Tentativas por confirmação & Vazão bruta (tps) & Vazão efetiva (tps) \\
+\midrule
+Read Committed & 0,52 & 4,68 & 9,52 & 1,00 & 22.620 & 22.620 \\
+Repeatable Read & 1,20 & 11,27 & 29,65 & 1,25 & 12.436 & 9.979 \\
+Serializable & 3,59 & 35,22 & 69,24 & 2,21 & 5.433 & 2.468 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Integridade e locking explícito (Q2)}
+
+Com o locking padrão, só o SER preservou a integridade. O RC perdeu atualizações no contador em todas as execuções, e RC e RR violaram o limite de sessões por grupo (write skew) em todas as execuções. A Tabela~\ref{tab:integridade} mostra a frequência e a magnitude das anomalias. O excesso é o maior número de sessões acima do limite, observado pela auditoria a cada 200 ms.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Integridade nos experimentos 1a, 1b e 1c (99 execuções por nível, locking padrão).}
+\label{tab:integridade}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lp{2.2cm}p{3.2cm}p{2.0cm}p{3.0cm}}
+\toprule
+Nível & Execuções com atualização perdida & Incrementos perdidos (\% do total, mediana e faixa) & Execuções com write skew & Excesso máximo sobre o limite por execução (faixa) \\
+\midrule
+Read Committed & 100\% & 29,5\% (3,7\% a 97,0\%) & 100\% & 1 a 5 sessões \\
+Repeatable Read & 0\% & 0\% & 100\% & 1 a 4 sessões \\
+Serializable & 0\% & 0\% & 0\% & 0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+O locking explícito resolveu a atualização perdida no RC sem custo mensurável. No experimento 3, com \texttt{SELECT FOR UPDATE} ou com \texttt{UPDATE ... SET hits = hits + 1}, o RC não perdeu nenhuma atualização, e a vazão ficou dentro da faixa das repetições do locking padrão.
+
+O \texttt{SELECT FOR UPDATE} também eliminou o write skew no RC e no RR: com ele, o limite de sessões nunca foi violado nas 12 execuções de cada combinação, contra 3.318 (RC) e 3.130 (RR) amostras de auditoria violadas com o locking padrão. Isso ocorre porque a estratégia foi aplicada também à leitura das linhas do grupo na transação de sessão, o que serializa as transações do mesmo grupo. O \texttt{UPDATE} atômico, que faz a checagem e a escrita em um único comando, não evitou o write skew (3.211 amostras violadas no RC e 3.050 no RR). A Tabela~\ref{tab:locking} resume o experimento 3.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Experimento 3: estratégias de locking (10 linhas, 90\% de escrita, 32 clientes). Faixa: mínimo e máximo das 3 repetições.}
+\label{tab:locking}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrlp{1.5cm}p{1.2cm}p{1.6cm}}
+\toprule
+Nível & Estratégia & Vazão efetiva (tps) & Faixa (tps) & Atualização perdida & Write skew & Desistências \\
+\midrule
+RC & padrão & 12.976 & 11.244 a 15.135 & sim & sim & 0\% \\
+RC & \texttt{SELECT FOR UPDATE} & 12.759 & 11.885 a 13.297 & não & não & 0\% \\
+RC & \texttt{UPDATE} atômico & 13.328 & 9.350 a 16.069 & não & sim & 0\% \\
+SER & padrão & 1.858 & 1.459 a 2.452 & não & não & 10,4\% \\
+SER & \texttt{SELECT FOR UPDATE} & 2.449 & 1.814 a 2.867 & não & não & 6,0\% \\
+SER & \texttt{UPDATE} atômico & 1.652 & 1.398 a 1.857 & não & não & 13,4\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+No SER, o \texttt{FOR UPDATE} reduziu as desistências de 10,4\% para 6,0\% e os abortos por serialização por transação confirmada de 1,94 para 1,22, enquanto o \texttt{UPDATE} atômico os elevou (13,4\% de desistência e 2,43 abortos). Isso é compatível com a ideia de que o lock de linha faz as transações em conflito esperarem em fila, em vez de seguirem até o erro de serialização, mas o experimento não isola esse mecanismo.
+
+\subsection{Rajada após reconexão (Q3)}
+
+Com poucos dispositivos disputando as mesmas linhas, o SER levou muito mais tempo para absorver a rajada e teve muitas desistências. Com 10.000 dispositivos, os três níveis ficaram próximos.
+
+O experimento 2, de rajada contínua, conta apenas as rajadas que terminam dentro da janela de medição. Sob sobrecarga, isso enviesa o tempo medido a favor das rajadas rápidas: o SER com 10 dispositivos e rajada de 1.000 transações por cliente não completou nenhuma rajada. Por isso, o tempo de absorção é analisado no experimento 2b, que mede uma rajada única até a drenagem completa. Do experimento 2 aproveita-se a taxa de falhas: com 10 dispositivos, 19\% das ingestões do SER desistiram após 10 tentativas, contra 0\% do RC.
+
+Na rajada única, com 10 e 100 dispositivos, o SER levou de 4,4 a 15,8 vezes mais tempo que o RC para absorver a rajada, e desistiu de 38,5\% das transações com 10 dispositivos e de 29,0\% com 100, contra 5,6\% e menos de 0,001\% do RR e 0\% do RC. Com 10.000 dispositivos, os três níveis absorveram a rajada em tempos da mesma ordem de grandeza (de 0,3 a 4 s), com o SER levando de 0,9 a 1,7 vez o tempo do RC e 0,02\% de desistências. A ordem entre RC e RR não é estável: com 100 dispositivos e rajada de 1.000, o RR foi mais rápido que o RC (4,7 contra 6,4 s), com faixas sobrepostas (RC de 2,3 a 14,3 s; RR de 4,4 a 4,9 s). A Figura~\ref{fig:drenagem} mostra o tempo para absorver uma rajada única.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{fig2b_drenagem.png}
+  \caption{Experimento 2b: tempo para absorver uma rajada única, por número de dispositivos e tamanho da rajada (32 clientes). Barras de erro: mínimo e máximo das 5 repetições.}
+  \label{fig:drenagem}
+\end{figure}
+
+A Figura~\ref{fig:sintese} resume o custo relativo do SER nos dois cenários, e esse custo não varia de forma monótona com a disputa. Na carga constante, a razão SER/RR é mínima com 10 a 100 linhas disputadas e volta para perto de 0,9 com uma linha. Isso não indica que o SER fique barato com disputa extrema, e sim que o RR também passa a abortar muito. Na rajada, a razão entre os tempos de drenagem do SER e do RC é maior com 100 dispositivos do que com 10 nas rajadas de 100 e 500 transações (15,8 contra 8,3 e 10,3 contra 4,4), se inverte na de 1.000 (4,8 contra 8,0) e cai para perto de 1 com 10.000 dispositivos. Em resumo, o custo relativo do SER é maior com disputa de intermediária a alta, menor quando a disputa é extrema na carga constante e quase some quando há pouco conflito.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{fig_sintese_disputa.png}
+  \caption{Síntese do custo relativo do SER. (A) Vazão do SER dividida pela do RR na carga constante (1a). (B) Tempo de drenagem do SER dividido pelo do RC na rajada única (2b); acima de 1, o SER é mais lento.}
+  \label{fig:sintese}
+\end{figure}
+
+\subsection{Política de repetição (Q4)}
+
+A política de repetição não explica a diferença entre os níveis. No experimento 4, com 10 linhas disputadas e 50\% de escrita, a espera exponencial de 1 ms elevou a vazão do SER de 2.451 para 2.743 tps (+12\%), mas ele continuou cerca de 3,6 vezes abaixo do RR.
+
+O número de tentativas troca vazão por confiabilidade. De 1 para 3 e para 10 tentativas sem espera, a vazão efetiva do SER caiu de 7.429 para 4.133 e para 2.451 tps, enquanto a desistência caiu de 18,9\% para 14,1\% e para 5,9\%. A vazão bruta e o número de tentativas por confirmação mostram de onde vem a perda: com 10 tentativas, cada transação confirmada do SER consumiu em média 2,11 tentativas, e a vazão bruta ficou em 5.171 tps, mais que o dobro da efetiva. Com a espera de 1 ms, a média caiu para 1,79 tentativa e o p95 de 35,5 para 14,5 ms. No RR, a vazão com 1 tentativa teve faixa ampla (de 8.245 a 15.294 tps), e por isso a comparação entre as políticas no RR não é conclusiva. A Figura~\ref{fig:retry} mostra a vazão efetiva e as desistências em cada política.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.9\textwidth]{fig4_retry.png}
+  \caption{Experimento 4: política de repetição (10 linhas disputadas, 50\% de escrita, 32 clientes). À esquerda, vazão efetiva; à direita, transações que desistiram. Barras de erro: mínimo e máximo das 3 repetições.}
+  \label{fig:retry}
+\end{figure}
+
+\subsection{Investigação da lentidão do Serializable}
+\label{sec:causa}
+
+Para verificar se a lentidão do SER era um artefato do gerador de carga, foram testadas cinco explicações, uma de cada vez, em regimes de 10 linhas disputadas. A Tabela~\ref{tab:diagnosticos} resume os testes. Cada alteração é comparada com a linha de base do próprio teste, porque os testes usam regimes e durações diferentes. Nenhuma alteração aproximou o SER do RR: a melhor razão SER/RR depois da alteração foi 0,34 (\texttt{UPDATE} atômico).
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Explicações testadas para a lentidão do SER (vazão efetiva em tps, 10 linhas disputadas).}
+\label{tab:diagnosticos}
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{2.4cm}p{4.3cm}rrp{2.0cm}p{1.6cm}}
+\toprule
+Explicação & Alteração testada (regime) & SER antes & SER depois & RR antes e depois & Veredito \\
+\midrule
+Transação de sessão & Retirar a transação de sessão da mistura (10\% de escrita) & 11.351 & 8.221 & 33.643 e 26.211 & descartada \\
+Leitura-modificação-escrita do contador & \texttt{UPDATE} atômico (experimento 3, 50\% de escrita) & 2.517 & 3.101 & 11.105 e 9.144 & descartada \\
+Promoção de locks de predicado para página & \texttt{max\_pred\_locks\_per\_page} de 2 para 1.000 e \texttt{max\_pred\_locks\_per\_relation} de $-2$ para 20.000 (50\% de escrita) & 3.049 & 2.877 & 10.849 e 10.774 & descartada \\
+Repetição imediata & Espera exponencial de 1 ms (experimento 4, 50\% de escrita) & 2.451 & 2.743 & 8.142 e 9.836 & descartada \\
+Leituras sem \texttt{READ ONLY} & Leituras como \texttt{READ ONLY} (experimento 5, 50\% de escrita) & 2.539 & 2.258 & 9.827 e 8.443 & descartada \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Três padrões dos resultados restringem as explicações possíveis. Com 10\% de escrita, o SER varia pouco com o número de linhas disputadas de 10 a 100 (de 11.274 a 11.074 tps no experimento 1a), e com 50\% de escrita varia pouco com o número de clientes (1c). A lentidão, por sua vez, desaparece com 10.000 dispositivos (2b). O custo, portanto, não é fixo do SSI e depende do padrão de conflito. O experimento 2b usa só ingestões, sem contador nem sessão, de modo que o desaparecimento da lentidão pode vir do tamanho das tabelas ou da ausência das outras transações, e os testes não separam as duas coisas.
+
+Os padrões são compatíveis com uma hipótese ainda não testada: em tabelas pequenas, o planejador pode preferir a varredura sequencial, e nesse caso o SSI registra o lock de predicado da tabela inteira, o que transforma quase toda escrita em conflito potencial com quase toda leitura. A causa permanece em aberto e é discutida como trabalho futuro na Seção~\ref{sec:ameacas}.
+
+\section{Discussão: Confronto com a Literatura (Q5)}
+\label{sec:discussao}
+
+Os resultados confirmam que o RC vence com muita escrita, que, com o locking padrão, só o SER evita write skew \cite{kalay2025,zhuang2025} (com \texttt{FOR UPDATE}, o RC e o RR também evitam) e que o SSI fica bem abaixo do SI com 50\% de escrita \cite{zendaoui2015}. Contrariam, nos regimes de disputa, o custo abaixo de 7\% do SSI \cite{ports2012}, o ganho do SER com disputa alta e pouca escrita \cite{zhuang2025} e o custo de 3 a 5\% do SSI em carga de leitura \cite{kalay2025}. A diferença pode vir da carga: as linhas muito disputadas e a mistura de contador, sessão e ingestão geram mais conflitos de leitura e escrita do que os \emph{benchmarks} citados. A comparação sempre se refere ao formato das curvas e a qual nível vence, e não a valores absolutos. A Tabela~\ref{tab:hipoteses} resume o confronto.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Afirmações da literatura contra o resultado medido.}
+\label{tab:hipoteses}
+\begin{tabular}{p{2.3cm}p{6.4cm}p{4.6cm}}
+\toprule
+Fonte & Afirmação & Veredito \\
+\midrule
+Ports e Grittner \cite{ports2012} & O SSI custa menos de 7\% frente ao SI & Contraria com disputa; confirma sem conflito (10.000 dispositivos) \\
+Zendaoui e Hidouci \cite{zendaoui2015} & Com 50\% e 75\% de escrita o SSI fica bem abaixo do SI & Confirma \\
+Kalay \cite{kalay2025} & Com muita atualização o RC supera SI e SSI; só o SSI evita as anomalias & Confirma com o locking padrão; com \texttt{FOR UPDATE}, RC e RR também evitam o write skew \\
+Kalay \cite{kalay2025} & O SSI custa de 3 a 5\% frente ao RC com leitura enviesada & Contraria: o SER entregou cerca de 31\% do RC (10\% de escrita, 100 linhas) \\
+Zhuang et al. \cite{zhuang2025} & O SI vence com disputa baixa & Confirma em parte: o RR venceu só com 10\% de escrita e 100 linhas no 1a; no 1b, RC e RR empataram com 10\% de escrita (RC/RR de 0,97 a 1,16) \\
+Zhuang et al. \cite{zhuang2025} & O SER vence com disputa alta e pouca escrita & Contraria \\
+Zhuang et al. \cite{zhuang2025} & O RC vence com muita escrita & Confirma \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Implicações para sistemas IoT}
+
+A Tabela~\ref{tab:implicacoes} traduz os resultados em orientações para sistemas que mantêm estado compartilhado, como firewalls para redes IoT. São implicações dos dados deste experimento, não regras gerais, e a linha marcada ainda não foi testada.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\caption{Implicações dos resultados.}
+\label{tab:implicacoes}
+\begin{tabular}{p{3.2cm}p{4.2cm}p{5.6cm}}
+\toprule
+Situação & Sugestão & Evidência \\
+\midrule
+Contador de taxa (incremento) & RC com \texttt{UPDATE hits = hits + 1} & Sem atualização perdida e vazão no nível do RC (experimento 3) \\
+Limite entre linhas (sessões por grupo) & \texttt{SELECT FOR UPDATE} nas linhas do grupo, no RC, ou o SER & Com o locking padrão, RC e RR violaram o limite. Com \texttt{FOR UPDATE}, 0 violações no RC e no RR, com vazão no nível do RC (12.759 tps, 10 linhas e 90\% de escrita); o SER também teve 0, mas com 1.858 tps \\
+Reconexão de muitos dispositivos nas mesmas linhas & Reduzir a disputa, por exemplo repartindo contadores em mais linhas (não testado) & O SER leva de 4 a 16 vezes mais tempo que o RC com 10 e 100 dispositivos, e fica perto do RC com 10.000 \\
+Transações abortadas & Limitar as tentativas e usar espera entre elas & A espera de 1 ms melhorou o SER em 12\%; 10 tentativas sem espera reduziram a vazão efetiva do SER de 7.429 para 2.451 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Ameaças à Validade, Limitações e Trabalhos Futuros}
+\label{sec:ameacas}
+
+\textbf{Validade de construto.} A carga é sintética, com leituras climáticas simuladas, e não usa dados nem modelos de dispositivos vestíveis reais, de modo que os vestíveis aparecem apenas como cenário motivador. As tabelas imitam o estado de um firewall IoT, e não um sistema real, e a rajada única sincronizada simplifica uma reconexão real.
+
+\textbf{Validade interna.} Para que a lentidão do SER não fosse um artefato do gerador, foram testadas e descartadas cinco explicações: a transação de sessão, a leitura-modificação-escrita do contador, a promoção de locks de predicado para página, a repetição imediata e a falta de \texttt{READ ONLY}. A ordem embaralhada, as execuções descartadas e a repetição integral do experimento 1a (razão mediana de 0,92 entre as duas execuções) reduzem o efeito da deriva do sistema, que ainda assim variou pouco entre repetições, por causa desconhecida.
+
+\textbf{Validade externa.} Todos os experimentos rodaram em uma máquina, com Docker sobre WSL2, PostgreSQL 15.8 e 4 CPUs. Por isso os valores absolutos não se generalizam, e a análise compara o formato das curvas e qual nível vence.
+
+\textbf{Validade de conclusão.} Com 3 repetições (5 na rajada única), o coeficiente de variação (desvio amostral) chegou a 131\% e ficou acima de 25\% em 4 a 15 pontos por experimento. Só diferenças grandes sustentam afirmações, e os pontos de maior variação estão indicados na Seção~\ref{sec:causa} e nas figuras e tabelas da Seção 5. A ordem entre RC e RR com disputa baixa não é confiável.
+
+A causa do SER lento permanece em aberto. Como trabalhos futuros ficam testar a varredura sequencial em tabelas pequenas, que trava a tabela inteira no SSI, e os motivos de aborto reportados pelo PostgreSQL, rodar o TxnSails no mesmo ambiente, emular latência de rede, usar mais de uma máquina e comparar com outro SGBD, como o MongoDB.
+
+\section{Conclusão}
+
+Sob padrões de IoT com conectividade intermitente, o melhor nível do PostgreSQL depende do regime. O RC entrega a maior vazão, mas com o locking padrão perde atualizações e permite write skew, e só é seguro com locking explícito (\texttt{SELECT FOR UPDATE}, a um custo dentro do ruído). O SER é o único que evita todas as anomalias sem locking explícito, a um custo alto sob disputa e rajada com poucos dispositivos, e esse custo não é explicado por uma política de repetição simples. O trabalho contribui com um experimento reprodutível, com resultados que cobrem a lacuna das rajadas e com uma pergunta aberta bem delimitada.
+
+\begin{thebibliography}{9}
+\bibitem{alqerem2025} AL-QEREM, Ahmad et al. Balancing consistency and performance in edge-cloud transaction management. \textit{Computers in Human Behavior}, v. 167, art. 108601, 2025. % Expression of Concern da edicao especial: citar com cautela
+
+\bibitem{kalay2025} KALAY, Mustafa Utku. Concurrency challenges in database systems: a focus on PostgreSQL. \textit{Bilgisayar Bilimleri ve Teknolojileri Dergisi}, v. 6, n. 1, p. 1-16, 2025.
+
+\bibitem{ports2012} PORTS, Dan R. K.; GRITTNER, Kevin. Serializable snapshot isolation in PostgreSQL. \textit{Proceedings of the VLDB Endowment}, v. 5, n. 12, p. 1850-1861, 2012.
+
+\bibitem{pgdocs} POSTGRESQL GLOBAL DEVELOPMENT GROUP. \textit{PostgreSQL 15 Documentation}: cap. 13, Concurrency Control. 2022. Disponível em: \url{https://www.postgresql.org/docs/15/mvcc.html}. Acesso em: 8 dez. 2026.
+
+\bibitem{tsai2022} TSAI, Wei-Che et al. Intermittent-aware distributed concurrency control. \textit{IEEE Transactions on Computer-Aided Design of Integrated Circuits and Systems}, v. 41, n. 11, p. 3721-3732, 2022.
+
+\bibitem{zendaoui2015} ZENDAOUI, Fairouz; HIDOUCI, Walid Khaled. Performance evaluation of serializable snapshot isolation in PostgreSQL. In: INTERNATIONAL SYMPOSIUM ON PROGRAMMING AND SYSTEMS (ISPS), 12., 2015. \textit{Anais [...]}. IEEE, 2015.
+
+\bibitem{zhuang2025} ZHUANG, Qiyu et al. TxnSails: achieving serializable transaction scheduling with self-adaptive isolation level selection. \textit{Proceedings of the VLDB Endowment}, v. 18, n. 11, p. 4227-4240, 2025.
+\end{thebibliography}
+
+\end{document}

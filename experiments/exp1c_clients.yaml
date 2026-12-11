@@ -1,0 +1,24 @@
+# Experimento 1c: escalabilidade no numero de clientes (8, 32, 128, como no TxnSails com 128 terminais).
+# 27 pontos x 3 repeticoes x ~70 s = ~1,6 h
+name: exp1c_clients
+repetitions: 3
+warmup_s: 5
+duration_s: 60
+seed: 1003
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  hot_rows: 10
+  locking: DEFAULT
+  arrival: CONSTANT
+  zipf_theta: 0.0
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]
+  clients: [8, 32, 128]
+  write_ratio: [0.1, 0.5, 0.9]

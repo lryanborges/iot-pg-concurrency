@@ -1,0 +1,26 @@
+# Experimento 1b: varredura de Zipf, para comparar o formato das curvas com o TxnSails
+# (Zipf de 0,1 a 1,3). 100 hot rows; theta controla o enviesamento da escolha da linha.
+# TxnSails: SI vence com Zipf < 0,9; SER com disputa alta e pouca escrita; RC com muita escrita.
+# 45 pontos x 3 repeticoes x ~70 s = ~2,6 h
+name: exp1b_zipf
+repetitions: 3
+warmup_s: 5
+duration_s: 60
+seed: 1002
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  hot_rows: 100
+  locking: DEFAULT
+  arrival: CONSTANT
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]
+  write_ratio: [0.1, 0.5, 0.9]
+  zipf_theta: [0.1, 0.5, 0.9, 1.1, 1.3]

@@ -1,0 +1,28 @@
+# Experimento 4: politica de retry. Ameaca principal a validade: as 10 tentativas imediatas
+# (sem espera) podem agravar o SER (muito trabalho em tentativas abortadas).
+# Mesmo ponto do 1a (10 hot rows, 50% de escrita, 32 clientes, mistura completa): o ponto
+# max_tries=10 e retry_backoff_ms=0 replica o 1a. Espera exponencial com salto completo, teto de 100 ms.
+name: exp4_retry_policy
+repetitions: 3
+warmup_s: 5
+duration_s: 60
+seed: 4001
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  hot_rows: 10
+  locking: DEFAULT
+  arrival: CONSTANT
+  tx_mix: FULL
+  zipf_theta: 0.0
+  write_ratio: 0.5
+
+factors:
+  isolation: [REPEATABLE_READ, SERIALIZABLE]
+  max_tries: [1, 3, 10]
+  retry_backoff_ms: [0, 1]

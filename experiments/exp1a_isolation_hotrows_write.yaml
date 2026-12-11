@@ -1,0 +1,28 @@
+# Experimento 1a: isolamento x disputa (hot rows) x proporcao de escrita, carga constante.
+# Hipoteses (TxnSails, Ports e Grittner, Zendaoui e Hidouci, Kalay):
+#   H1 com disputa baixa (100 hot rows) SI/RR vence ou empata com os demais
+#   H2 com disputa alta e pouca escrita SER fica proximo de RR (custo do SSI < 7%)
+#   H3 com muita escrita e disputa alta RC supera RR e SER em TPS efetivo
+# 27 pontos x 3 repeticoes x ~70 s = ~1,6 h
+name: exp1a_isolation_hotrows_write
+repetitions: 3
+warmup_s: 5
+duration_s: 60
+seed: 1001
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  locking: DEFAULT
+  arrival: CONSTANT
+  zipf_theta: 0.0
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]
+  hot_rows: [1, 10, 100]
+  write_ratio: [0.1, 0.5, 0.9]

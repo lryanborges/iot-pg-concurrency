@@ -1,0 +1,23 @@
+# Rodada de validacao (~1 min): 3 niveis de isolamento, 32 clientes, 10 hot rows.
+name: smoke
+repetitions: 1
+warmup_s: 3
+duration_s: 12
+seed: 42
+
+db:
+  url: jdbc:postgresql://localhost:5433/iot
+  user: iot
+  password: iot
+
+fixed:
+  clients: 32
+  hot_rows: 10
+  write_ratio: 0.5
+  locking: DEFAULT
+  arrival: CONSTANT
+  zipf_theta: 0.0
+  max_tries: 10
+
+factors:
+  isolation: [READ_COMMITTED, REPEATABLE_READ, SERIALIZABLE]
