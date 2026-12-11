@@ -1,5 +1,4 @@
 target/
-results/*/
 *.log
 .idea/
 .vscode/
